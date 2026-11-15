@@ -20,4 +20,6 @@ def curobo_compatible_warp() -> Iterator[None]:
         warp.init()
     except Exception:  # noqa: BLE001 - warp already owned by the simulator stack
         pass
+    warp.synchronize()
     yield
+    warp.synchronize()

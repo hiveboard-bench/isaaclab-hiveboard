@@ -2965,6 +2965,10 @@ def _batched_retargeter_class():
     from curobo.motion_retargeter import MotionRetargeter
 
     class _BatchedMotionRetargeter(MotionRetargeter):
+        def reset(self) -> None:
+            torch.cuda.synchronize(self._config.device_cfg.device)
+            super().reset()
+
         def _build_global_ik_solver(self) -> IKSolver:
             cfg = self._config
             solver = IKSolver(
@@ -3011,8 +3015,8 @@ def _batched_retargeter_class():
                 )
             )
             solver.update_tool_pose_criteria(self._tool_pose_criteria)
-            solver.use_lm_seed = False
-            solver.exit_early = False
+            solver.config.use_lm_seed = False
+            solver.config.exit_early = False
             return solver
 
     return _BatchedMotionRetargeter
