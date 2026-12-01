@@ -492,6 +492,14 @@ class SequentialPoseCommand(CommandTerm):
     def _update_command(self):
         """Updates the command based on the current state of the command sequence."""
         step_dt = float(getattr(self._env, "step_dt", 0.02))
+        repeat = self.cfg.repeat_until_stage
+        if repeat:
+            first, stop, stage = repeat
+            index = self._current_command_idx
+            seated = torch.where((index >= first) & (index < stop) & (self._env.stage_index >= stage))[0]
+            if len(seated):
+                index[seated] = stop
+                self._command_handlers[stop].reset(seated)
         changed = self._current_command_idx != self._prev_command_idx
         if torch.any(changed):
             if self.cfg.log_transitions:
@@ -535,9 +543,10 @@ class SequentialPoseCommand(CommandTerm):
             done_env_ids = env_ids[are_done]
 
             if len(done_env_ids) > 0:
-                self._current_command_idx[done_env_ids] = self._current_command_idx[done_env_ids] + 1
-                if i < (len(self._command_handlers) - 1):
-                    self._command_handlers[i + 1].reset(done_env_ids)
+                next_idx = repeat[0] if repeat and i + 1 == repeat[1] else i + 1
+                self._current_command_idx[done_env_ids] = next_idx
+                if next_idx < len(self._command_handlers):
+                    self._command_handlers[next_idx].reset(done_env_ids)
 
             # update the command for the current handler
             self._command[env_mask] = handler.update(env_mask)
@@ -827,6 +836,10 @@ class _GoToFrameHandler(_BaseCmdHandler):
         self._held_quat_b = torch.zeros(self._num_envs, 4, device=self._device)
         self._held_quat_b[:, 3] = 1.0
         self._upward_flip = torch.zeros(self._num_envs, dtype=torch.bool, device=self._device)
+        if cfg.held_frame_name is not None:
+            self._held_idx = self._frame.data.target_frame_names.index(cfg.held_frame_name)
+            self._grip_pos = torch.empty_like(self.command_pos_b)
+            self._grip_rot = torch.empty_like(self.command_quat_b)
         self._ori_threshold_rad = math.radians(self.cfg.orientation_threshold_deg)
 
     def reset(self, env_ids: torch.Tensor):
@@ -835,7 +848,27 @@ class _GoToFrameHandler(_BaseCmdHandler):
         self.command_quat_b[env_ids] = ee_quat_b
         self._held_quat_b[env_ids] = ee_quat_b
         self._upward_flip[env_ids] = False
-        if (
+        if self.cfg.held_frame_name is not None:
+            frame = self._frame.data
+            tcp = math_utils.combine_frame_transforms(
+                self._asset.data.root_pos_w.torch[env_ids],
+                self._asset.data.root_quat_w.torch[env_ids], ee_pos_b, ee_quat_b,
+            )
+            held_pos = frame.target_pos_w.torch[env_ids, self._held_idx]
+            if self.cfg.held_axis_offset is None:
+                grip = math_utils.subtract_frame_transforms(
+                    held_pos, frame.target_quat_w.torch[env_ids, self._held_idx], *tcp,
+                )
+            else:
+                axis, offset = self.cfg.held_axis_offset
+                origin = frame.target_pos_w.torch[env_ids, self._frame_idx]
+                rotation = frame.target_quat_w.torch[env_ids, self._orientation_idx]
+                grip = math_utils.subtract_frame_transforms(origin, rotation, *tcp)
+                part = math_utils.quat_apply_inverse(rotation, held_pos - origin)
+                part[:, axis] = -offset
+                grip[0].sub_(part)
+            self._grip_pos[env_ids], self._grip_rot[env_ids] = grip
+        elif (
             self.cfg.canonicalize_upward
             and not self.cfg.hold_current_orientation
             and self.cfg.target_position_env is None
@@ -916,6 +949,10 @@ class _GoToFrameHandler(_BaseCmdHandler):
         target_quat_w = self._frame.data.target_quat_w.torch[env_ids, self._orientation_idx]
 
         target_pos_w, target_quat_w = self._apply_target_offset(target_pos_w, target_quat_w, env_ids)
+        if self.cfg.held_frame_name is not None:
+            target_pos_w, target_quat_w = math_utils.combine_frame_transforms(
+                target_pos_w, target_quat_w, self._grip_pos[env_ids], self._grip_rot[env_ids]
+            )
 
         target_pos_b, target_quat_b = math_utils.subtract_frame_transforms(
             self._asset.data.root_pos_w.torch[env_ids],
@@ -923,7 +960,7 @@ class _GoToFrameHandler(_BaseCmdHandler):
             target_pos_w,
             target_quat_w,
         )
-        if self.cfg.canonicalize_upward:
+        if self.cfg.canonicalize_upward and self.cfg.held_frame_name is None:
             flip_x = target_quat_b.new_tensor([1.0, 0.0, 0.0, 0.0]).expand_as(target_quat_b)
             target_quat_b = torch.where(
                 self._upward_flip[env_ids, None], math_utils.quat_mul(target_quat_b, flip_x), target_quat_b
@@ -1007,6 +1044,8 @@ class _CuroboPlannedGoToFrameHandler(_GoToFrameHandler):
                             f"Command {j - 1} sets chain_with_next, but the next command is not a cuRobo "
                             "go-to or rotate command"
                         )
+                    held = getattr(handlers[j].cfg, "held_frame_name", None)
+                    assert held in (None, self.cfg.held_frame_name), "chained carry must hold the leader's frame"
                     members.append(handlers[j])
             self._chain_members_cache = members
         return self._chain_members_cache
@@ -2236,6 +2275,20 @@ class _RotateFrameHandler(_BaseCmdHandler):
             print("Radius vector: ", self.radius_vec[env_ids])
             print("Axial offset: ", self.axial_vec[env_ids])
 
+        if self.cfg.end_frame_name is not None:
+            end_idx = self._frame.data.target_frame_names.index(self.cfg.end_frame_name)
+            end_quat_b = math_utils.quat_mul(
+                math_utils.quat_conjugate(self._asset.data.root_quat_w.torch[env_ids]),
+                self._frame.data.target_quat_w.torch[env_ids, end_idx],
+            )
+            axis = self.rot_axis_b[env_ids]
+            error = math_utils.quat_mul(
+                math_utils.quat_from_angle_axis(self.angle_rad_tensor[env_ids], axis),
+                math_utils.quat_mul(ee_quat_b, math_utils.quat_conjugate(end_quat_b)),
+            )
+            twist = 2 * torch.atan2((error[:, :3] * axis).sum(-1), error[:, 3])
+            self.angle_rad_tensor[env_ids] -= torch.atan2(twist.sin(), twist.cos())
+
         # Get final motion poses
         angle = self.angle_rad_tensor[env_ids]
         total_rotation = math_utils.quat_from_angle_axis(angle, self.rot_axis_b[env_ids])
@@ -3317,6 +3370,8 @@ class SequentialPoseCommandCfg(CommandTermCfg):
 
     commands: Sequence[BaseCmd] = MISSING  # type: ignore
     """The sequence of commands to execute."""
+    repeat_until_stage: tuple[int, int, int] | None = None
+    """Repeat commands [first, stop) until the measured stage is reached, then run stop."""
 
     screw_coupling: ScrewJointCouplingCfg | None = None
     """Optional measured revolute-to-prismatic screw coupling."""
@@ -3449,6 +3504,11 @@ class GoToFrameCfg(BaseCmd):
     target_frame_name: str = MISSING  # type: ignore
     """Index of the frame used for pose commands."""
     orientation_frame_name: str | None = None
+    held_frame_name: str | None = None
+    """Place this grasped frame at the target using its measured transform to the TCP."""
+    held_axis_offset: tuple[int, float] | None = None
+    """Center the held frame on this target axis, offset its measured axial position [m],
+    and retain its orientation. The held-to-TCP offset is captured at segment entry."""
     target_offset_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """Goal translation in the selected target frame [m]; ignored for fixed env goals."""
     target_offset_rot: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
@@ -3595,6 +3655,9 @@ class RotateFrameCfg(BaseCmd):
     """Optional per-axis rotation-center overrides in the robot base frame."""
     rotate_in_place: bool = False
     """Rotate about the measured TCP, using the reference frame only for the axis."""
+    end_frame_name: str | None = None
+    """Frame whose orientation the arc ends at; the smallest twist about :attr:`axis` corrects
+    ``angle_deg``."""
 
 
 @configclass

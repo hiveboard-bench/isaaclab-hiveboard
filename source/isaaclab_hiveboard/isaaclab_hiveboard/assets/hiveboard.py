@@ -36,6 +36,10 @@ BALL_VALVE_URDF = os.path.join(ASSET_DIR, "hiveboard", "ball_valve", "Ball_Valve
 # urdf-usd-converter base (usd/uuc/) + baked CoACD overlay. See
 # scripts/generate_newton_usd.py.
 BALL_VALVE_USD = os.path.join(ASSET_DIR, "hiveboard", "ball_valve", "usd", "Ball_Valve_uuc_newton.usda")
+BALL_VALVE_RING_USD = os.path.join(ASSET_DIR, "hiveboard", "ball_valve", "usd", "Ball_Valve_Corpo4.usda")
+BALL_VALVE_RING_PANEL_USD = os.path.join(
+    ASSET_DIR, "hiveboard", "ball_valve", "usd", "Ball_Valve_Corpo4_Panel.usda"
+)
 BALL_VALVE_FRICTION_RING_URDF = os.path.join(
     HIVEBOARD_SIM_DIR, "Valves", "Lever Valve", "Ball Valve", "Ball_Valve_Friction_Ring_Set.urdf"
 )
@@ -82,6 +86,27 @@ SHOCK_ABSORBER_USD = os.path.join(HIVEBOARD_SIM_DIR, "Shock Absorber", "Shock_Ab
 SHOCK_ABSORBER_NEWTON_USD = os.path.join(
     ASSET_DIR, "hiveboard", "shock_absorber", "usd", "Shock_Absorber_Assembly_uuc_newton.usda"
 )
+SHOCK_PIN_FIXTURE_NEWTON_USD = os.path.join(
+    ASSET_DIR, "hiveboard", "shock_absorber", "usd", "Shock_Pin_Fixture_newton.usda"
+)
+SHOCK_PART_NEWTON_USD = os.path.join(
+    ASSET_DIR, "hiveboard", "shock_absorber", "usd", "Shock_Absorber_newton.usda"
+)
 M8_THREAD_NEWTON_USD = os.path.join(ASSET_DIR, "hiveboard", "m8_thread", "usd", "uuc", "M8_Assy.usda")
 M30_THREAD_NEWTON_USD = os.path.join(ASSET_DIR, "hiveboard", "m30_thread", "usd", "uuc", "M30.usda")
 PEG_INSERTION_NEWTON_USD = os.path.join(ASSET_DIR, "hiveboard", "peg_insertion", "usd", "uuc", "Peg_Insertion.usda")
+
+def _loose(name, file):
+    return os.path.join(ASSET_DIR, "hiveboard", name, "usd", file + ".usda")
+
+
+M30_FIXTURE_NEWTON_USD = _loose("m30_thread", "M30_Fixture_newton")
+M30_NUT_NEWTON_USD = _loose("m30_thread", "M30_Nut_newton")
+M8_FIXTURE_NEWTON_USD = _loose("m8_thread", "M8_Fixture_newton")
+M8_NUT_NEWTON_USD = _loose("m8_thread", "M8_Nut_newton")
+PEG_FIXTURE_NEWTON_USD = _loose("peg_insertion", "Peg_Fixture_newton")
+PEG_NEWTON_USD = _loose("peg_insertion", "Peg_newton")
+LAMP_FIXTURE_NEWTON_USD = _loose("lamp", "Lamp_Fixture_newton")
+LAMP_BULB_NEWTON_USD = _loose("lamp", "Lamp_Bulb_newton")
+KEY_FIXTURE_NEWTON_USD = _loose("key", "Key_Fixture")
+LOOSE_KEY_NEWTON_USD = _loose("key", "Loose_Key")

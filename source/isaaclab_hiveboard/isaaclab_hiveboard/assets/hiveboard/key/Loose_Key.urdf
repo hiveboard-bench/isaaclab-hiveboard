@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<robot name="Loose_Key">
+  <link name="key">
+    <inertial>
+      <origin xyz="0.03445106 0.00126317 -0.00042055"/>
+      <mass value="0.01"/>
+      <inertia ixx="5.15713e-7" ixy="1.54484e-7" ixz="-1.52377e-7" iyy="7.82442e-6" iyz="3.96430e-8" izz="8.17870e-6"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.005997 0.014136 0.004981" rpy="1.5707963268 1.5707963268 0"/>
+      <geometry><mesh filename="../../../../../../dependencies/HiveBoard/Simulation/Key/meshes/Key_pivot_Corpo1_Mesh.obj" scale="0.001 0.001 0.001"/></geometry>
+    </visual>
+    <collision name="blade"><origin xyz="-0.002997 0.001636 -0.000019"/><geometry><box size="0.006 0.024 0.009"/></geometry></collision>
+    <collision name="tooth"><origin xyz="-0.002997 0.011136 -0.009519"/><geometry><box size="0.006 0.005 0.010"/></geometry></collision>
+    <collision name="shaft"><origin xyz="0.024003 -0.000052 -0.000019" rpy="0 1.5707963268 0"/><geometry><cylinder radius="0.0035" length="0.048"/></geometry></collision>
+    <collision name="bow_root"><origin xyz="0.050503 0.001136 0"/><geometry><box size="0.005 0.024 0.007"/></geometry></collision>
+    <collision name="bow_edge"><origin xyz="0.070503 0.001136 0"/><geometry><box size="0.005 0.024 0.007"/></geometry></collision>
+    <collision name="bow_left"><origin xyz="0.060503 -0.008364 0"/><geometry><box size="0.015 0.005 0.007"/></geometry></collision>
+    <collision name="bow_right"><origin xyz="0.060503 0.010636 0"/><geometry><box size="0.015 0.005 0.007"/></geometry></collision>
+  </link>
+</robot>

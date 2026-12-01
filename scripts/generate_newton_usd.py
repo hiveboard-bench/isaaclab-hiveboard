@@ -17,19 +17,17 @@ Circuit breaker: UUC conversion of the HiveBoard
 ``Circuit_Breaker_Assembly.urdf`` plus the same CoACD overlay.
 High-torque / small gate valves: UUC conversion of the HiveBoard URDFs
 plus the same CoACD overlay.
-Lamp: UUC conversion of the HiveBoard lamp URDF, including its primitive
-bulb colliders. The environment implements the revolute/prismatic coupling.
+Lamp, threads and peg: coupled revolute/prismatic URDFs for simple tasks;
+independent printable parts with helical convex flank contacts for assembly.
 Button: UUC conversion of the HiveBoard hidden-button URDF (lid hinge and
 button slide are already articulated upstream).
 Drawer / key: UUC conversion of the re-authored URDFs in ``hiveboard/drawer``
 and ``hiveboard/key`` (the upstream ones have no joints). The drawer is split
 into a kinematic housing and a free box. CAD-backed housing support, bin walls,
 cuts and shafts stay URDF primitives; a housing hull would fill the slot exit.
-The key is likewise split: the lock (housing + turning plug) is a fixed
-articulation, the key a free body that the robot carries welded to its hand.
-Threads / peg / shock absorber: UUC conversion of the re-authored URDFs in
-``hiveboard/{m8_thread,m30_thread,peg_insertion,shock_absorber}``, plus a
-CoACD overlay for the shock-absorber spring.
+The assembly key is a free body with keyed blade and tooth colliders. The
+assembly shock has two open eyes and a fixed fixture pin. The simple shock
+uses the re-authored URDF and a CoACD overlay for its spring.
 
 UUC needs a Python that can ``import urdf_usd_converter`` (isolated venv;
 the project venv does not ship it). Overlay rewrite is kitless.
@@ -62,6 +60,8 @@ VALVE_URDF = EXT_ASSETS / "hiveboard/ball_valve/Ball_Valve.urdf"
 VALVE_USD_DIR = EXT_ASSETS / "hiveboard/ball_valve/usd"
 VALVE_UUC_DIR = VALVE_USD_DIR / "uuc"
 VALVE_OVERLAY = VALVE_USD_DIR / "Ball_Valve_uuc_newton.usda"
+VALVE_RING_PANEL = VALVE_USD_DIR / "Ball_Valve_Corpo4_Panel.usda"
+VALVE_RING = VALVE_USD_DIR / "Ball_Valve_Corpo4.usda"
 
 # (link path under /Ball_Valve, collision mesh name, coacd threshold)
 VALVE_TARGETS: tuple[tuple[str, str, float], ...] = (
@@ -139,6 +139,18 @@ SHOCK_UUC_DIR = SHOCK_USD_DIR / "uuc"
 SHOCK_OVERLAY = SHOCK_USD_DIR / "Shock_Absorber_Assembly_uuc_newton.usda"
 # 0.1 gives ~40 parts; 0.05 (74 parts) segfaults the ANYmal scene's Newton import.
 SHOCK_TARGETS: tuple[tuple[str, str, float], ...] = (("Geometry/board", "Corpo3", 0.1),)
+M30_PRINTS = REPO_ROOT / "dependencies/HiveBoard/STL/Threads/M30 Thread"
+M30_FIXTURE = M30_UUC_DIR.parent / "M30_Fixture_newton.usda"
+M30_NUT = M30_UUC_DIR.parent / "M30_Nut_newton.usda"
+M8_PRINTS = REPO_ROOT / "dependencies/HiveBoard/STL/Threads/M8 Thread"
+M8_FIXTURE = M8_UUC_DIR.parent / "M8_Fixture_newton.usda"
+M8_NUT = M8_UUC_DIR.parent / "M8_Nut_newton.usda"
+PEG_PRINTS = REPO_ROOT / "dependencies/HiveBoard/STL/Peg Insertion"
+PEG_FIXTURE = EXT_ASSETS / "hiveboard/peg_insertion/usd/Peg_Fixture_newton.usda"
+PEG_PART = EXT_ASSETS / "hiveboard/peg_insertion/usd/Peg_newton.usda"
+LAMP_PRINTS = REPO_ROOT / "dependencies/HiveBoard/STL/Lamp"
+LAMP_FIXTURE = LAMP_UUC_DIR.parent / "Lamp_Fixture_newton.usda"
+LAMP_PART = LAMP_UUC_DIR.parent / "Lamp_Bulb_newton.usda"
 
 # (label, UUC output, default prim, [(joint name, schema)]) checked by verify().
 ARTICULATED_UUC_ASSETS = (
@@ -469,6 +481,57 @@ def render_valve_overlay() -> str:
     )
 
 
+def generate_fitted_valve():
+    import numpy as np
+    import trimesh
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics, Vt
+
+    ring = trimesh.load_mesh(VALVE_URDF.parent / "meshes/Corpo4_Mesh.obj")
+    ring.vertices -= (67.5, 0, 0)
+    stage = Usd.Stage.CreateNew(str(VALVE_RING_PANEL))
+    panel = UsdGeom.Xform.Define(stage, "/Honeycomb_Panel").GetPrim()
+    panel.GetReferences().AddReference("../../honeycomb/Honeycomb_Panel.usd")
+    stage.SetDefaultPrim(panel)
+    UsdGeom.SetStageMetersPerUnit(stage, 0.001)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+
+    def mesh(name, part):
+        shape = UsdGeom.Mesh.Define(stage, f"/Honeycomb_Panel/Corpo4/{name}")
+        # The valve axis is +X; housing face is 39.9723 mm from the panel origin.
+        points = part.vertices[:, [2, 0, 1]] + (39.9723, 0, 0)
+        shape.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points.astype("float32")))
+        shape.CreateFaceVertexCountsAttr([3] * len(part.faces))
+        shape.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(part.faces.astype("int32").ravel()))
+        shape.CreateSubdivisionSchemeAttr("none")
+        return shape
+
+    mesh("Print", ring).CreateDisplayColorAttr([(0.8, 0.4, 0.1)])
+    angles = np.linspace(0, 2 * np.pi, 17)
+    normals = np.stack((-np.sin(angles), np.cos(angles), np.zeros_like(angles)), axis=1)
+    for i, (a, b) in enumerate(zip(normals, normals[1:])):
+        part = ring.slice_plane((0, 0, 0), a).slice_plane((0, 0, 0), -b)
+        if len(part.faces):
+            shape = mesh(f"Sector_{i}", part.convex_hull)
+            UsdPhysics.CollisionAPI.Apply(shape.GetPrim())
+            UsdPhysics.MeshCollisionAPI.Apply(shape.GetPrim()).CreateApproximationAttr("convexHull")
+            shape.CreateVisibilityAttr("invisible")
+    stage.GetRootLayer().Save()
+
+    stage = Usd.Stage.CreateNew(str(VALVE_RING))
+    valve = UsdGeom.Xform.Define(stage, "/Ball_Valve").GetPrim()
+    valve.GetReferences().AddReference("./" + VALVE_OVERLAY.name)
+    stage.SetDefaultPrim(valve)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    # Make room for the 1 mm clip between the housing and handle shoulder (0.138 mm bare gap).
+    lift = (ring.extents[2] - 0.138) / 1000
+    lever = stage.GetPrimAtPath("/Ball_Valve/Geometry/valvula_esfera/alavanca_pivot")
+    lever.GetAttribute("xformOp:translate").Set(Gf.Vec3d(lift, 0, 0))
+    joint = UsdPhysics.RevoluteJoint.Get(stage, "/Ball_Valve/Physics/RevoluteJoint")
+    joint.CreateLocalPos0Attr().Set(Gf.Vec3f(lift, 0, 0))
+    stage.GetRootLayer().Save()
+
+
 def render_breaker_overlay() -> str:
     return render_coacd_overlay(
         urdf=BREAKER_URDF,
@@ -766,6 +829,437 @@ def render_shock_overlay() -> str:
     )
 
 
+THREAD_SECTORS = 24
+
+
+def _xyz(angle, radius, height):
+    import numpy as np
+
+    return (radius * np.cos(angle), radius * np.sin(angle), height)
+
+
+def _prism(n, radius, bottom, top, radius_top=None):
+    """Regular n-gon prism (or frustum) about the print axis, in mm."""
+    import numpy as np
+
+    ends = ((radius, bottom), (radius if radius_top is None else radius_top, top))
+    return [_xyz(a * 2*np.pi/n, r, h) for a in range(n) for r, h in ends]
+
+
+def _ring(prefix, inner, outer, bottom, top):
+    """Convex sectors of a bored body; never hull the solid across its bore.
+
+    outer(angle) is the outline radius, e.g. a hexagon's flats.
+    """
+    import numpy as np
+
+    solids = []
+    for i in range(THREAD_SECTORS):
+        verts = []
+        for j in (i, i+1):
+            a = j * 2*np.pi/THREAD_SECTORS
+            for r in (inner, outer(a)):
+                for h in (bottom, top):
+                    verts.append(_xyz(a, r, h))
+        solids.append((f"{prefix}_{i:02d}", verts, True))
+    return solids
+
+
+def _hex(flat, turn):
+    """Hexagon outline radius: turn 0 puts a corner at angle 0, pi/6 a flat."""
+    import numpy as np
+
+    return lambda a: flat / np.cos((a + turn) % (np.pi/3) - np.pi/6)
+
+
+def _helix(profile, phase, lead, bottom, top, stride=1, skip=None):
+    """Convex wedges of a measured thread tooth swept along its helix.
+
+    profile: (radius, axial offset) mm of the tooth section about its
+    centre line; the tooth centre is at phase + lead*(turn + angle/2pi), so
+    a positive lead is right-handed. Keep every stride-th angular sector and
+    drop teeth whose start height is inside skip. Clip the sloped convex
+    wedge itself at the thread ends rather than flattening its vertices onto
+    an end plane, which would invent a false tooth.
+    """
+    import numpy as np
+
+    n = THREAD_SECTORS
+    solids = []
+    for turn in range(int(bottom//lead)-2, int(top//lead)+1):
+        for i in range(n):
+            if i % stride:
+                continue
+            h0 = phase + lead*(turn+i/n)
+            if skip is not None and skip[0] < h0 < skip[1]:
+                continue
+            verts = np.array([_xyz(j*2*np.pi/n, r, h0+lead*(j-i)/n+dh) for j in (i, i+1) for r, dh in profile])
+            z = verts[:, 2]
+            if z.min() >= top or z.max() <= bottom:
+                continue
+            if z.min() < bottom or z.max() > top:
+                keep = list(verts[(z >= bottom) & (z <= top)])
+                for a in range(len(z)):
+                    for b in range(a):
+                        for h in (bottom, top):
+                            if min(z[a], z[b]) < h < max(z[a], z[b]):
+                                keep.append(verts[a] + (verts[b]-verts[a]) * ((h-z[a])/(z[b]-z[a])))
+                verts = keep
+            solids.append((f"Flank_{turn+3:02d}_{i:02d}", verts, False))
+    return solids
+
+
+def _symmetric(levels):
+    """Tooth section from measured (radius, half width) levels."""
+    return tuple((r, s*w) for r, w in levels for s in (-1, 1))
+
+
+def _flip(height):
+    """Print transform: rotate pi about X, then lift by height (mm)."""
+    return ((1, 0, 0, 0), (0, -1, 0, 0), (0, 0, -1, height), (0, 0, 0, 1))
+
+
+def _spin(height):
+    """Print transform: rotate pi about Z, then lift by height (mm)."""
+    return ((-1, 0, 0, 0), (0, -1, 0, 0), (0, 0, 1, height), (0, 0, 0, 1))
+
+
+def _lift(height):
+    return ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, height), (0, 0, 0, 1))
+
+
+def _load_print(stl, transform=None):
+    import numpy as np
+    import trimesh
+
+    mesh = trimesh.load_mesh(stl)
+    if transform is not None:
+        mesh.apply_transform(np.asarray(transform, dtype=float))
+    return mesh
+
+
+def author_loose_body(
+    path: Path,
+    root_name: str,
+    body_name: str,
+    fixture: bool,
+    visuals,
+    solids,
+    mass: float,
+    com=None,
+    inertia=None,
+    timeconst: float = .003,
+) -> None:
+    """Print millimetres, +Z outward. A fixed fixture maps print +Z onto board +X."""
+    import numpy as np
+    import trimesh
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
+
+    def to_body(points):
+        points = np.atleast_2d(np.asarray(points, dtype=np.float64))
+        if fixture:  # Ry(+pi/2): print +Z is fixture +X.
+            points = np.column_stack((points[:, 2], points[:, 1], -points[:, 0]))
+        return points
+
+    prints = [_load_print(stl, transform) for _, stl, transform, _ in visuals]
+    if com is None:
+        whole = trimesh.util.concatenate(prints)
+        com = to_body(whole.center_mass)[0] * .001
+        # Uniform density scaled to the body mass; print mm^2 -> m^2.
+        diagonal = np.diag(whole.moment_inertia) / whole.volume * mass * 1e-6
+        inertia = diagonal[[2, 1, 0]] if fixture else diagonal
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageMetersPerUnit(stage, 1)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    root = UsdGeom.Xform.Define(stage, f"/{root_name}").GetPrim()
+    stage.SetDefaultPrim(root)
+    body = UsdGeom.Xform.Define(stage, root.GetPath().AppendChild(body_name)).GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(body)
+    mass_api = UsdPhysics.MassAPI.Apply(body)
+    mass_api.CreateMassAttr(mass)
+    mass_api.CreateCenterOfMassAttr(tuple(float(v) for v in com))
+    mass_api.CreateDiagonalInertiaAttr(tuple(float(v) for v in inertia))
+    if fixture:
+        # An anchored, two-link articulation is discoverable by Isaac Lab.
+        UsdPhysics.ArticulationRootAPI.Apply(body)
+        anchor = UsdGeom.Xform.Define(stage, root.GetPath().AppendChild("anchor")).GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(anchor)
+        anchor_mass = UsdPhysics.MassAPI.Apply(anchor)
+        anchor_mass.CreateMassAttr(.001)
+        anchor_mass.CreateDiagonalInertiaAttr((1e-7, 1e-7, 1e-7))
+        for name, parent, child in (("mount", root, body), ("mount_anchor", body, anchor)):
+            joint = UsdPhysics.FixedJoint.Define(stage, root.GetPath().AppendChild(name))
+            joint.CreateBody0Rel().SetTargets([parent.GetPath()])
+            joint.CreateBody1Rel().SetTargets([child.GetPath()])
+
+    def material(name, friction):
+        mat = UsdShade.Material.Define(stage, root.GetPath().AppendChild(name))
+        api = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+        api.CreateDynamicFrictionAttr(friction)
+        api.CreateStaticFrictionAttr(friction)
+        api.CreateRestitutionAttr(0)
+        return mat
+
+    thread_mat, flat_mat = material("ThreadContact", .12), material("ExteriorContact", .8)
+
+    def mesh(name, points, faces):
+        points = np.asarray(points, dtype=np.float32) * .001
+        if fixture:
+            points = np.column_stack((points[:, 2], points[:, 1], -points[:, 0]))
+        geom = UsdGeom.Mesh.Define(stage, body.GetPath().AppendChild(name))
+        geom.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points))
+        geom.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(faces), 3, dtype=np.int32)))
+        geom.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(np.asarray(faces, dtype=np.int32).ravel()))
+        geom.CreateSubdivisionSchemeAttr("none")
+        return geom
+
+    def collision(name, vertices, exterior):
+        hull = trimesh.convex.convex_hull(vertices)
+        # End cuts can leave micron-scale slivers below MuJoCo's solid
+        # mesh inertia tolerance. These are buried in the uncut bore/core.
+        if hull.volume < .02:  # mm^3
+            return
+        center = hull.vertices.mean(axis=0)
+        geom = mesh(name, hull.vertices-center, hull.faces)
+        origin = (center[2], center[1], -center[0]) if fixture else center
+        geom.AddTranslateOp().Set(Gf.Vec3d(*(np.asarray(origin)*.001)))
+        geom.CreateVisibilityAttr("invisible")
+        prim = geom.GetPrim()
+        UsdPhysics.CollisionAPI.Apply(prim)
+        UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr("convexHull")
+        UsdShade.MaterialBindingAPI.Apply(prim).Bind(flat_mat if exterior else thread_mat, materialPurpose="physics")
+        prim.CreateAttribute("newton:contactGap", Sdf.ValueTypeNames.Float).Set(.00015)
+        # Millimetre flanks must bear load before the next tooth is reached.
+        prim.CreateAttribute("mjc:solref", Sdf.ValueTypeNames.Float2).Set((timeconst, 1))
+        prim.CreateAttribute("mjc:condim", Sdf.ValueTypeNames.Int).Set(4 if exterior else 3)
+
+    for (name, _, _, color), stl in zip(visuals, prints):
+        mesh(name, stl.vertices, stl.faces).CreateDisplayColorAttr([Gf.Vec3f(*color)])
+    for name, vertices, exterior in solids:
+        collision(name, vertices, exterior)
+    stage.Export(str(path))
+
+
+FIXTURE_GREY = (.55, .57, .58)
+PART_GREEN = (.227, .565, .243)
+
+
+def generate_loose_m30(fixture: bool) -> None:
+    """Printable M30 visuals with open, convex thread-contact surfaces.
+
+    The *print*, not the nominal M30 coarse standard, has +2 mm lead. Use six
+    angular contact lands on every male turn and continuous female
+    entry/exit turns: there is always bearing contact around the bore, but
+    not hundreds of redundant coincident flank constraints deep in the nut.
+    """
+    import numpy as np
+
+    if fixture:
+        # A hexagonal mounting plate and the minor diameter of the print.
+        solids = [("Plate", _prism(6, 44.05, 0., 15.), True), ("Core", _prism(48, 14.76, 15., 65.), False)]
+        solids += _helix(((14.76, -.80), (15.91, -.14), (15.91, .14), (14.76, .80)), 1.5, 2., 15., 65., stride=4)
+        author_loose_body(
+            M30_FIXTURE, "M30_Fixture", "base", True,
+            (("Printable", M30_PRINTS / "M30_Screw_Base.stl", None, FIXTURE_GREY),), solids,
+            .4369, (.0325, 0, 0), (.000495, .000436, .000366),
+        )
+    else:
+        # Six real printable flats (normals at multiples of 60 degrees).
+        solids = _ring("Flat", 16.63, _hex(23., np.pi/6), 0., 24.)
+        flank = ((16.63, -.92), (15.51, -.27), (15.51, .27), (16.63, .92))
+        solids += _helix(flank, .5, 2., 0., 24., skip=(2.92, 21.08))
+        author_loose_body(
+            M30_NUT, "M30_Nut", "Nut", False,
+            (("Printable", M30_PRINTS / "M30_Nut.stl", None, PART_GREEN),), solids,
+            .0586, (0, 0, .012), (1.66e-5, 1.32e-5, 2.41e-5),
+        )
+
+
+# Tooth sections are (radius, half width) mm levels measured from the
+# printable STLs: radial sweeps at 72 azimuths unwrapped by the fitted lead.
+# The M8 and peg prints truncate their 60 degree crests so deeply that male
+# and female crests overlap radially by only 36-50 um, far below contact
+# compliance: a push would ratchet over them. Keep the measured flanks
+# (lead, angle, axial play) and run them out to a near-sharp V instead.
+M8_BOLT_TOOTH = _symmetric(((3.211, .502), (4.050, .016)))  # print crest 3.924
+M8_NUT_TOOTH = _symmetric(((4.584, .573), (3.620, .016)))  # print crest 3.888
+PEG_TOOTH = _symmetric(((3.221, .502), (4.050, .024)))  # print crest 3.932
+PEG_HOLE_TOOTH = _symmetric(((4.580, .576), (3.620, .019)))  # print crest 3.882
+# Stiffest contact MuJoCo keeps (2x the 0.76 ms FR3 physics substep) for the
+# small threads; the light parts would otherwise sink through the flanks.
+STIFF_THREAD = .0015
+# Round Edison-style thread. The tooth starts above the root fillets, whose
+# concave flanks a convex hull would overfill: the core/ring take the root.
+LAMP_SCREW_TOOTH = _symmetric(
+    ((12.151, 2.35), (12.45, 1.93), (12.749, 1.67), (13.048, 1.34), (13.347, .795), (13.486, .16))
+)
+LAMP_SOCKET_TOOTH = _symmetric(
+    ((14.676, 2.322), (14.384, 1.916), (14.092, 1.653), (13.8, 1.337), (13.508, .822), (13.372, .134))
+)
+# M8 collar fillet from the plate to the thread start: (height, radius) mm.
+M8_COLLAR = (
+    (15., 10.70), (15.5, 10.70), (16., 9.49), (16.5, 8.61), (17., 7.89), (17.5, 7.26), (18., 6.76),
+    (18.5, 6.30), (19., 5.91), (19.5, 5.56), (20., 5.26), (20.5, 4.99), (21., 4.76), (21.5, 4.55),
+    (22., 4.39), (22.5, 4.24), (23., 4.14), (23.5, 4.05), (24., 3.99), (24.5, 3.95), (25., 3.93),
+)
+
+
+def generate_loose_m8(fixture: bool) -> None:
+    """Printable M8 bolt base and nut; +1.25 mm right-hand lead."""
+    import numpy as np
+
+    if fixture:
+        solids = [("Plate", _prism(6, 44.05, 0., 15.), True)]
+        solids += [
+            (f"Collar_{i:02d}", _prism(48, r0, z0, z1, r1), False)
+            for i, ((z0, r0), (z1, r1)) in enumerate(zip(M8_COLLAR, M8_COLLAR[1:]))
+        ]
+        solids += [("Core", _prism(48, 3.211, 25., 45.), False)]
+        solids += _helix(M8_BOLT_TOOTH, .3125, 1.25, 25., 45., stride=4)
+        author_loose_body(
+            M8_FIXTURE, "M8_Fixture", "base", True,
+            (("Printable", M8_PRINTS / "M8_Screw_Base.stl", None, FIXTURE_GREY),),
+            solids, .3025, timeconst=STIFF_THREAD,
+        )
+    else:
+        solids = _ring("Flat", 4.584, _hex(6.5, np.pi/6), 0., 6.)
+        solids += _helix(M8_NUT_TOOTH, .3125, 1.25, 0., 6.)
+        author_loose_body(
+            M8_NUT, "M8_Nut", "Nut", False,
+            (("Printable", M8_PRINTS / "M8_Nut.stl", None, PART_GREEN),), solids, .02, timeconst=STIFF_THREAD,
+        )
+
+
+def generate_loose_peg(fixture: bool) -> None:
+    """Five-hole plate (centre hole threaded) and threaded peg; +1.25 mm lead.
+
+    The hole runs through the plate: the mounting surface under the plate
+    (the table/board at fixture X = 0) is the peg's seat.
+    """
+    import numpy as np
+
+    if fixture:
+        solids = _ring("Plate", 4.580, _hex(38.148, 0.), 0., 15.)
+        solids += _helix(PEG_HOLE_TOOTH, .938, 1.25, 0., 15., skip=(1.3, 11.2))
+        author_loose_body(
+            PEG_FIXTURE, "Peg_Fixture", "base", True,
+            (("Printable", PEG_PRINTS / "Base.stl", None, FIXTURE_GREY),), solids, .1008, timeconst=STIFF_THREAD,
+        )
+    else:
+        solids = [("Core", _prism(48, 3.221, 0., 15.), False), ("Shank", _prism(48, 2.497, 15., 38.), True)]
+        solids += _helix(PEG_TOOTH, .938, 1.25, 0., 15., stride=4)
+        author_loose_body(
+            PEG_PART, "Peg", "Peg", False,
+            (("Printable", PEG_PRINTS / "peg.stl", None, PART_GREEN),), solids, .02, timeconst=STIFF_THREAD,
+        )
+
+
+def generate_loose_lamp(fixture: bool) -> None:
+    """Lamp socket base and screw-in bulb; Edison-style round thread.
+
+    Measured leads differ: socket +5.94, screw +6.00 mm per turn. The bulb
+    frame has its origin at the screw tip with +Z out through the bulb: the
+    screw print is flipped (tip at print z 30) and the two printed bulb
+    halves sit with their base 15 mm into the screw cup.
+    """
+    import numpy as np
+
+    if fixture:
+        solids = [("Plate", _prism(6, 44.05, 0., 15.), True)]
+        solids += _ring("Boss", 14.676, lambda a: 19.79, 15., 44.7)
+        solids += _helix(LAMP_SOCKET_TOOTH, .148, 5.94, 15., 44.7)
+        author_loose_body(
+            LAMP_FIXTURE, "Lamp_Fixture", "base", True,
+            (("Printable", LAMP_PRINTS / "Lamp_Base.stl", None, FIXTURE_GREY),), solids, .3005, timeconst=STIFF_THREAD,
+        )
+    else:
+        halves = (_lift(15.), _spin(15.))
+        visuals = [("Printable_Screw", LAMP_PRINTS / "Lamp_Screw.stl", _flip(30.), FIXTURE_GREY)]
+        half = LAMP_PRINTS / "Half_Lamp.stl"
+        visuals += [(f"Printable_Bulb_{i}", half, t, (.93, .9, .62)) for i, t in enumerate(halves)]
+        bulb = np.concatenate([_load_print(half, t).vertices for t in halves])
+        solids = [
+            ("Core", _prism(48, 12.151, 5., 30.), False),
+            ("Tip", _prism(48, 5., 0., 4.5, 12.63) + _prism(48, 12.151, 4.5, 5.), False),
+        ]
+        # Bulb above the screw cup, in convex slabs along its axis.
+        cuts = np.linspace(30., bulb[:, 2].max(), 9)
+        for i, (z0, z1) in enumerate(zip(cuts, cuts[1:])):
+            slab = bulb[(bulb[:, 2] >= z0 - .5) & (bulb[:, 2] <= z1 + .5)]
+            solids.append((f"Bulb_{i}", np.clip(slab, [-np.inf, -np.inf, z0], [np.inf, np.inf, z1]), True))
+        solids += _helix(LAMP_SCREW_TOOTH, 0., 6., 5., 30., stride=4)
+        author_loose_body(LAMP_PART, "Lamp_Bulb", "Bulb", False, visuals, solids, .2, timeconst=STIFF_THREAD)
+
+
+SHOCK_PRINTS = REPO_ROOT / "dependencies/HiveBoard/STL/Shock Absorber"
+SHOCK_FIXTURE = SHOCK_USD_DIR / "Shock_Pin_Fixture_newton.usda"
+SHOCK_PART = SHOCK_USD_DIR / "Shock_Absorber_newton.usda"
+
+
+def _shock_eye(mesh, prefix, center, cut):
+    """Split the CAD eye into convex sectors without filling its 10 mm bore."""
+    import numpy as np
+
+    eye = mesh.slice_plane((0., 0., cut), (0., 0., np.sign(center - cut)), cap=True)
+    solids = []
+    for i in range(THREAD_SECTORS):
+        sector = eye
+        for edge, sign in ((i, 1.), (i + 1, -1.)):
+            a = edge * 2 * np.pi / THREAD_SECTORS
+            sector = sector.slice_plane((0., 0., center), (0., -sign * np.sin(a), sign * np.cos(a)), cap=True)
+        if len(sector.vertices):
+            solids.append((f"{prefix}_{i:02d}", sector.vertices, False))
+    return solids
+
+
+def generate_loose_shock(fixture: bool) -> None:
+    """Weld the pin into the 15 mm plate; leave the absorber an independent rigid body."""
+    import numpy as np
+
+    if fixture:
+        # This hole leaves enough plate to support both end collars once seated.
+        x, y = -35., -.1
+        base = SHOCK_PRINTS / "Shock_Absorber_Base.stl"
+        pin = SHOCK_PRINTS / "Shock_Absorber_Pin.stl"
+        solids = [
+            ("Plate", _load_print(base).convex_hull.vertices, True),
+            ("Shank", np.asarray(_prism(THREAD_SECTORS, 2.5, 15., 38.)) + (x, y, 0.), False),
+        ]
+        author_loose_body(
+            SHOCK_FIXTURE, "Shock_Pin_Fixture", "base", True,
+            (("Printable_Base", base, None, FIXTURE_GREY),
+             ("Printable_Pin", pin, ((1, 0, 0, x), (0, 1, 0, y), (0, 0, 1, 0), (0, 0, 0, 1)), FIXTURE_GREY)),
+            solids, .1,
+        )
+    else:
+        path = SHOCK_PRINTS / "Shock_Absorber.stl"
+        shock = _load_print(path)
+        solids = _shock_eye(shock, "Eye", -10., -5.) + _shock_eye(shock, "TopEye", 71.62, 67.1)
+        edges = (-5., 6.6, *np.linspace(11.6, 52., 9), 57., 67.1)
+        for i, (bottom, top) in enumerate(zip(edges, edges[1:])):
+            segment = shock.slice_plane((0., 0., bottom), (0., 0., 1.), cap=True)
+            segment = segment.slice_plane((0., 0., top), (0., 0., -1.), cap=True)
+            solids.append((f"Body_{i:02d}", segment.vertices, True))
+        author_loose_body(
+            SHOCK_PART, "Shock_Absorber", "Shock", False, (("Printable", path, None, PART_GREEN),), solids, .015,
+        )
+
+
+def generate_loose_key(uuc_python):
+    for name, body in (("Key_Fixture", "lock"), ("Loose_Key", None)):
+        folder = LOCK_URDF.parent / "usd" / ("uuc_" + name.lower())
+        run_uuc_conversion(LOCK_URDF.with_name(name + ".urdf"), folder, uuc_python)
+        _disable_visual_mesh_collision(folder / "Payload/Geometry.usda")
+        physics = folder / "Payload/Physics.usda"
+        if body:
+            _anchor_housing(physics)
+        else:
+            _strip_world_fixed_joint(physics)
+        (folder.parent / (name + ".usda")).write_text(
+            render_rigid_overlay(name, f"{folder.name}/{name}.usda", body)
+        )
+
+
 def verify() -> list[str]:
     """Check generated UUC USD resolves. Empty list = ok."""
     from pxr import Usd, UsdGeom, UsdPhysics  # noqa: PLC0415
@@ -802,6 +1296,9 @@ def verify() -> list[str]:
             )
             if not lever or not lever.IsValid():
                 problems.append("valve overlay missing CoACD lever part_0")
+    for path in (VALVE_RING_PANEL, VALVE_RING):
+        if not path.exists():
+            problems.append(f"missing fitted Corpo4 asset: {path}")
     if not BREAKER_OVERLAY.exists():
         problems.append(f"missing circuit breaker overlay: {BREAKER_OVERLAY}")
     else:
@@ -880,6 +1377,22 @@ def verify() -> list[str]:
                 root = stage.GetPrimAtPath(f"/{default_prim}")
                 if not root or not root.IsValid():
                     problems.append(f"{label} missing default prim {default_prim}")
+    for fixture, part, fixture_shape, part_shape in (
+        (M30_FIXTURE, M30_NUT, "Flank_", "Flank_"),
+        (M8_FIXTURE, M8_NUT, "Flank_", "Flank_"),
+        (PEG_FIXTURE, PEG_PART, "Flank_", "Flank_"),
+        (LAMP_FIXTURE, LAMP_PART, "Flank_", "Flank_"),
+        (SHOCK_FIXTURE, SHOCK_PART, "Shank", "Eye_"),
+        (LOCK_UUC_DIR.parent / "Key_Fixture.usda", LOCK_UUC_DIR.parent / "Loose_Key.usda",
+         "left", "blade"),
+    ):
+        for path, welds, shape in ((fixture, 2, fixture_shape), (part, 0, part_shape)):
+            stage = Usd.Stage.Open(str(path)) if path.exists() else None
+            prims = list(stage.Traverse()) if stage else []
+            if sum(p.IsA(UsdPhysics.Joint) for p in prims) != welds or not any(
+                p.GetName().startswith(shape) and p.HasAPI(UsdPhysics.CollisionAPI) for p in prims
+            ):
+                problems.append(f"{path}: missing independent body or {shape} collision geometry")
     for label, usda, default_prim, joints in ARTICULATED_UUC_ASSETS:
         if not usda.exists():
             problems.append(f"missing {label} UUC: {usda}")
@@ -914,7 +1427,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-conversion",
         action="store_true",
-        help="Skip UUC; only rewrite the valve CoACD overlay / verify.",
+        help="Skip UUC conversion; regenerate procedural assets and overlays, then verify.",
     )
     parser.add_argument(
         "--verify-only",
@@ -996,6 +1509,7 @@ def main(argv: list[str] | None = None) -> int:
         if want_key:
             run_uuc_conversion(LOCK_URDF, LOCK_UUC_DIR, args.uuc_python)
             _disable_visual_mesh_collision(LOCK_UUC_DIR / "Payload" / "Geometry.usda")
+            generate_loose_key(args.uuc_python)
             print(f"[UUC] lock: {LOCK_UUC_DIR / 'Lock_Assembly.usda'}")
         for label, urdf, out_dir in uuc_only:
             run_uuc_conversion(urdf, out_dir, args.uuc_python)
@@ -1020,6 +1534,7 @@ def main(argv: list[str] | None = None) -> int:
     if want_valve:
         text = render_valve_overlay()
         VALVE_OVERLAY.write_text(text, encoding="utf-8")
+        generate_fitted_valve()
         print(f"[OVERLAY] wrote {VALVE_OVERLAY} ({len(text) // 1024} KiB)")
     if want_breaker:
         text = render_breaker_overlay()
@@ -1036,6 +1551,15 @@ def main(argv: list[str] | None = None) -> int:
         SM_OVERLAY.parent.mkdir(parents=True, exist_ok=True)
         SM_OVERLAY.write_text(text, encoding="utf-8")
         print(f"[OVERLAY] wrote {SM_OVERLAY} ({len(text) // 1024} KiB)")
+
+    for label, generate in (
+        ("m30_thread", generate_loose_m30), ("m8_thread", generate_loose_m8),
+        ("peg_insertion", generate_loose_peg), ("lamp", generate_loose_lamp),
+        ("shock_absorber", generate_loose_shock),
+    ):
+        if args.assets in ("all", label):
+            generate(True)
+            generate(False)
 
     if want_drawer:
         housing_text = render_rigid_overlay("Drawer_Housing", "./uuc_housing/Drawer_Housing.usda", anchor_body="base")
