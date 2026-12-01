@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<robot name="Key_Fixture">
+  <link name="lock">
+    <inertial><mass value="0.08"/><inertia ixx="1e-5" ixy="0" ixz="0" iyy="1e-5" iyz="0" izz="1e-5"/></inertial>
+    <visual>
+      <origin xyz="0.005037 0 0" rpy="0 -1.5707963268 0"/>
+      <geometry><mesh filename="../../../../../../dependencies/HiveBoard/Simulation/Key/meshes/Key_Base_pivot_Corpo1_Mesh.obj" scale="0.001 0.001 0.001"/></geometry>
+    </visual>
+    <collision name="left"><origin xyz="0.002537 -0.02525 0"/><geometry><box size="0.005 0.0255 0.044"/></geometry></collision>
+    <collision name="right"><origin xyz="0.002537 0.02525 0"/><geometry><box size="0.005 0.0255 0.044"/></geometry></collision>
+    <collision name="top"><origin xyz="0.002537 0 0.0205"/><geometry><box size="0.005 0.025 0.031"/></geometry></collision>
+    <collision name="bottom"><origin xyz="0.002537 0 -0.0255"/><geometry><box size="0.005 0.025 0.021"/></geometry></collision>
+    <collision name="ward"><origin xyz="0.002537 -0.003 -0.010"/><geometry><box size="0.005 0.019 0.010"/></geometry></collision>
+    <collision name="rim_y"><origin xyz="-0.004963 0.036648 0"/><geometry><box size="0.010 0.003 0.04232"/></geometry></collision>
+    <collision name="rim_neg_y"><origin xyz="-0.004963 -0.036648 0"/><geometry><box size="0.010 0.003 0.04232"/></geometry></collision>
+    <collision name="rim_ne"><origin xyz="-0.004963 0.018324 0.031738" rpy="1.047198 0 0"/><geometry><box size="0.010 0.003 0.04232"/></geometry></collision>
+    <collision name="rim_nw"><origin xyz="-0.004963 -0.018324 0.031738" rpy="-1.047198 0 0"/><geometry><box size="0.010 0.003 0.04232"/></geometry></collision>
+    <collision name="rim_sw"><origin xyz="-0.004963 -0.018324 -0.031738" rpy="1.047198 0 0"/><geometry><box size="0.010 0.003 0.04232"/></geometry></collision>
+    <collision name="rim_se"><origin xyz="-0.004963 0.018324 -0.031738" rpy="-1.047198 0 0"/><geometry><box size="0.010 0.003 0.04232"/></geometry></collision>
+    <visual name="backing"><origin xyz="-0.012 0 0"/><geometry><box size="0.004 0.062 0.050"/></geometry><material name="backing"><color rgba="0.35 0.31 0.27 1"/></material></visual>
+    <collision name="backing_surface"><origin xyz="-0.012 0 0"/><geometry><box size="0.004 0.062 0.050"/></geometry></collision>
+  </link>
+</robot>
