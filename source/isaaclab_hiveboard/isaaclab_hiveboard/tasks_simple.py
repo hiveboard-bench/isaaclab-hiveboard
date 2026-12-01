@@ -111,6 +111,7 @@ class AssetCfg:
     panel_rot: tuple[float, float, float, float] = IDENTITY
     joint: str | None = "RevoluteJoint"
     joints: dict = MISSING
+    cover: tuple[str, float, float] | None = None
     closed_end_stop: bool = False
     end_stop_damping: float | None = None
     pitch: float | None = None
@@ -278,6 +279,7 @@ ROBOTS = {
 }
 
 FACE = (0.0, 0.0, 1.0, 0.0)
+LID_PINCH = (0.35355339, 0.61237244, 0.61237244, 0.35355339)
 ASSETS = {
     "ball_valve": AssetCfg(
         name="ball_valve",
@@ -626,10 +628,17 @@ ASSETS = {
             "RevoluteJoint": {"friction": 0.02, "effort_limit_sim": 2.0},
             "PrismaticJoint": {"stiffness": 100.0, "damping": 2.0, "effort_limit_sim": 5.0},
         },
+        cover=("RevoluteJoint", -math.pi / 2, math.radians(30.0)),
         closed_end_stop=True,
         frame_path="Geometry/World",
         frame_rot=(-0.2391176184, 0.3696438106, 0.8923991008, 0.0990457605),
         targets={
+            "lid_approaching": {"pos": (0.053, -0.0864, 0.0), "rot": LID_PINCH},
+            "lid_grasp": {"pos": (0.006, -0.005, 0.0), "rot": LID_PINCH},
+            "rotate_frame": {"pos": (-0.0034325, 0.0304632, 0.0), "rot": FACE},
+            "lid_clear": {"pos": (0.13, 0.09, 0.0)},
+            "lid_back": {"pos": (0.28, 0.13, 0.0)},
+            "button_clear": {"pos": (0.20, 0.06, 0.0), "rot": (0.0, 0.70710678, 0.70710678, 0.0)},
             "approaching": {"pos": (0.1, 0.00455, -0.0099)},
             "contact": {"pos": (0.0287, 0.00455, -0.0099)},
             "push": {"pos": (0.0187, 0.00455, -0.0099)},
@@ -833,7 +842,7 @@ TASKS = {
         target=-0.010,
         tolerance=0.0005,
         persistent_goal=False,
-        episode_length_s=12.0,
+        episode_length_s=25.0,
     ),
     "open_drawer_simple": TaskCfg(
         name="open_drawer_simple",
@@ -1213,6 +1222,7 @@ def build(cfg, robot_name, task_name):
         pos, rot = math_utils.combine_frame_transforms(
             *as_pose(robot.board_pos, robot.board_rot), pos, rot
         )
+    cover = {asset.cover[0]: asset.cover[1]} if asset.cover else {}
     setattr(
         scene,
         name,
@@ -1243,7 +1253,7 @@ def build(cfg, robot_name, task_name):
                         if asset.pitch is not None and joint == "PrismaticJoint"
                         else task.start
                         if joint == asset.joint
-                        else 0.0
+                        else cover.get(joint, 0.0)
                     )
                     for joint in asset.joints
                 },
@@ -1698,19 +1708,29 @@ def expert(cfg):
         diversity["turn_rate"] = (0.02, 0.03)
         contact = "contact" if pushing else "grasp"
         target = "push" if pushing else "pulled"
-        commands = [
-            skills.approach("approaching", gripper_open=not pushing, **goto),
-            skills.engage(
-                contact, gripper_open=not pushing, distance_threshold=0.002, **goto
-            ),
-        ]
+        commands = []
+        if asset.cover:
+            diversity["turn_rate"] = (0.3, 0.5)
+            commands = [
+                skills.approach("lid_approaching", **goto),
+                skills.engage("lid_grasp", velocity=0.1, distance_threshold=0.01, **goto),
+                skills.grip(duration_s=max(0.4, minimum["grip"])),
+                skills.turn(axis=(0.0, 0.0, 1.0), angular_velocity=0.4, angle_threshold_deg=2.0, **planned),
+                skills.release(duration_s=max(0.4, minimum["release"])),
+                skills.retreat("lid_clear", velocity=0.1, hold_current_orientation=True, **goto),
+                skills.retreat("lid_back", hold_current_orientation=True, **goto),
+                skills.retreat("button_clear", **goto),
+            ]
+        engage = skills.engage(contact, gripper_open=not pushing, distance_threshold=0.002, **goto)
+        commands += [skills.approach("approaching", gripper_open=not pushing, **goto), engage]
         if not pushing:
             commands.append(skills.grip(duration_s=max(0.5, minimum["grip"])))
-        commands.append(skills.move(
-            target, distance_threshold=0.0005 if pushing else 0.005, **goto
-        ))
+        speed = 0.025 if asset.cover else 0.05
+        move = skills.move(target, velocity=speed, distance_threshold=0.0005 if pushing else 0.005, **goto)
+        commands.append(move)
         if pushing:
-            commands[1].until = commands[-1].until = MechanismGoalCfg(
+            engage.until = move.until = MechanismGoalCfg(
+                joint_name=asset.joint,
                 low=task.target - task.tolerance / 2 if task.target > task.start else None,
                 high=task.target + task.tolerance / 2 if task.target < task.start else None,
             )
@@ -1773,6 +1793,7 @@ def expert(cfg):
         },
     )
     events.sync_coupled_joint = EventTermCfg(func=sync_coupled_joint, mode="reset")
+    valve, closed, opened = asset.cover or (asset.joint, task.start, task.target)
     cfg.commands.pose_command = SequentialPoseCommandCfg(
         asset_name="robot",
         body_name=robot.ee.body_name,
@@ -1783,10 +1804,10 @@ def expert(cfg):
         open_task_prob=1.0,
         output_joint_positions=True,
         valve_asset_name=asset.name if asset.joint is not None else None,
-        valve_joint_name=asset.joint,
-        valve_joint_open=task.target,
-        valve_joint_closed=task.start,
-        valve_min_delta_rad=min(0.35, abs(task.target - task.start) / 2),
+        valve_joint_name=valve,
+        valve_joint_open=opened,
+        valve_joint_closed=closed,
+        valve_min_delta_rad=min(0.35, abs(opened - closed) / 2),
         screw_coupling=screw_coupling(asset),
         commands=commands,
     )
